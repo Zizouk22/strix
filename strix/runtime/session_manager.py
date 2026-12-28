@@ -18,6 +18,7 @@ from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
 from strix.config import load_settings
+from strix.core.paths import RUNS_DIR_NAME
 from strix.runtime.backends import backend_supports_bind_mounts, get_backend
 from strix.runtime.caido_bootstrap import bootstrap_caido, start_proxy_fallback
 from strix.runtime.caido_handle import CaidoBootstrapHandle
@@ -89,6 +90,8 @@ def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any
         target = f"{_WORKSPACE_ROOT}/{ws_subdir}"
         read_only = bool(src.get("read_only"))
         bind_mounts.append({"source": str(resolved), "target": target, "read_only": read_only})
+        if not read_only:
+            bind_mounts.extend(_runs_state_mounts(resolved, target))
         if src.get("protect_metadata") and not read_only:
             bind_mounts.extend(_metadata_mounts(resolved, target))
     return bind_mounts
@@ -237,6 +240,24 @@ async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None
         raise RuntimeError(
             f"unpacking extra files in the sandbox failed (exit {result.exit_code}): {stderr}"
         )
+
+
+def _runs_state_mounts(tree: Path, target: str) -> list[dict[str, Any]]:
+    """Re-mount the run-state directory read-only inside the sandbox.
+
+    ``strix_runs/`` holds each scan's ``run.json`` and ``.state/agents.db``,
+    which the host orchestrator trusts when it resumes a run (host mounts, agent
+    conversation history, skill lists, scan mode). When a local project is
+    scanned the directory sits inside the writable workspace mount, letting the
+    sandboxed agent forge that state for the next ``--resume``. Expose it
+    read-only so the agent cannot write it. The host writes these files on its
+    own filesystem, not through this bind mount, so its own writes are
+    unaffected.
+    """
+    runs = tree / RUNS_DIR_NAME
+    if not runs.is_dir() or not runs.resolve().is_relative_to(tree):
+        return []
+    return [{"source": str(runs), "target": f"{target}/{RUNS_DIR_NAME}", "read_only": True}]
 
 
 def _metadata_mounts(tree: Path, target: str) -> list[dict[str, Any]]:
