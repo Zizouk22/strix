@@ -245,3 +245,19 @@ def test_resume_non_object_run_json_exits(
     captured = capsys.readouterr()
     assert "run.json unreadable" in captured.err
     assert "not an object" in captured.err
+
+
+def test_resume_rejects_a_traversing_run_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--resume joins its argument onto ./strix_runs. A name with a ".."
+    component or an absolute path would resolve to a directory outside the runs
+    tree, whose attacker-planted run.json would drive the host mounts; it must be
+    refused as not a single directory name."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["strix", "--resume", "../escape"])
+
+    with pytest.raises(SystemExit):
+        cli_main.parse_arguments()
+
+    assert "a single directory name" in capsys.readouterr().err

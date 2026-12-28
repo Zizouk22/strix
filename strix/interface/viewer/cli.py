@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rich.console import Console
@@ -21,7 +22,6 @@ from strix.interface.viewer.transcript import read_run_summary
 
 
 if TYPE_CHECKING:
-    from pathlib import Path
     from typing import NoReturn
 
 
@@ -121,6 +121,11 @@ def _state_label(summary: dict[str, object]) -> str:
 
 def _resolve_run_dir(run: str | None, console: Console) -> Path:
     if run:
+        # The run name is joined onto ./strix_runs; a ".." component or an
+        # absolute path would serve a directory outside the runs tree. Require a
+        # single directory name, as the viewer's HTTP layer already does.
+        if run in {".", ".."} or Path(run).name != run:
+            _fail_no_run(console, requested=run)
         run_dir = run_dir_for(run)
         if not run_record_path(run_dir).is_file():
             _fail_no_run(console, requested=run)
