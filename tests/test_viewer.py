@@ -10,8 +10,11 @@ import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import pytest
+from rich.console import Console
+
 from strix.core.paths import latest_run_dir, runs_base_dir
-from strix.interface.viewer.cli import _state_label, run_view
+from strix.interface.viewer.cli import _resolve_run_dir, _state_label, run_view
 from strix.interface.viewer.server import serve
 from strix.interface.viewer.transcript import (
     build_run_state,
@@ -25,7 +28,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-    import pytest
 
 
 def _make_run(base: Path, name: str, *, status: str, end_time: str | None) -> Path:
@@ -771,3 +773,22 @@ def test_server_rejects_path_traversal(tmp_path: Path, monkeypatch: pytest.Monke
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_resolve_run_dir_rejects_a_traversing_run_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`strix view <run>` joins the name onto ./strix_runs. A name with a ".."
+    component or an absolute path must be refused, even when a run.json exists at
+    the traversed location, so the viewer never serves a run record from outside
+    the runs tree."""
+    # A real run record sitting outside ./strix_runs that the traversal reaches.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "run.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "strix_runs").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    for bad in ("..", "../outside", "a/b"):
+        with pytest.raises(SystemExit):
+            _resolve_run_dir(bad, Console())

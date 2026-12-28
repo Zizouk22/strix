@@ -499,6 +499,15 @@ def load_resume_state(args: argparse.Namespace) -> None:
     """
     from strix.report.writer import read_run_record
 
+    # --resume takes an operator-facing string that is joined onto ./strix_runs.
+    # A value with a ".." component or an absolute path would resolve to a
+    # directory outside the runs tree, whose attacker-planted run.json would then
+    # drive the host mounts and where every report would be written back. Require
+    # a single directory name, mirroring the viewer's HTTP check.
+    if args.resume in {".", ".."} or Path(args.resume).name != args.resume:
+        raise ResumeError(
+            f"--resume {args.resume}: a run name must be a single directory name"
+        )
     run_dir = run_dir_for(args.resume)
     state_path = run_dir / "run.json"
     if not state_path.exists():
