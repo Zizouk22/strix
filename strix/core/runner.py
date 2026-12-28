@@ -234,6 +234,22 @@ def _effort_model(models: Sequence[str], effort: int | None) -> str:
     return models[effort - 1]
 
 
+def _provisioned_seed_instruction(scan_config: dict[str, Any], *, is_resume: bool) -> str:
+    """Return the instruction text allowed to mint provisioned test accounts.
+
+    run.json lives in the run directory, which is writable from the sandbox, so
+    on resume its stored ``user_instructions`` must not be trusted to register
+    provisioned accounts: target content could have steered the agent into
+    adding ``<username>...</username>`` entries naming real accounts, which the
+    action-approval judge then treats as the test's own property. On resume we
+    therefore seed only from ``resume_instruction``, the instruction the
+    operator typed on this invocation. A fresh run seeds from the operator's
+    live ``user_instructions`` as before.
+    """
+    key = "resume_instruction" if is_resume else "user_instructions"
+    return str(scan_config.get(key) or "")
+
+
 async def run_strix_scan(
     *,
     scan_config: dict[str, Any],
@@ -399,7 +415,7 @@ async def run_strix_scan(
     hydrate_todos_from_disk(state_dir)
     hydrate_notes_from_disk(state_dir)
     hydrate_test_objects_from_disk(state_dir)
-    seed_provisioned_accounts(str(scan_config.get("user_instructions") or ""))
+    seed_provisioned_accounts(_provisioned_seed_instruction(scan_config, is_resume=is_resume))
     hydrate_coverage_from_disk(state_dir)
     hydrate_threat_models_from_disk(state_dir)
 
