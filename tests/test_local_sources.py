@@ -266,3 +266,42 @@ def test_dedupe_collapses_the_same_path() -> None:
     assert dedupe_local_targets([_local_target("/repo"), _local_target("/repo")]) == [
         _local_target("/repo")
     ]
+
+
+def test_build_bind_mounts_exposes_strix_runs_read_only(tmp_path: Path) -> None:
+    """strix_runs/ holds run.json and .state/agents.db, which resume trusts. When
+    a local project is scanned it lives inside the writable workspace mount, so it
+    must be re-mounted read-only to keep the sandboxed agent from forging that
+    state for the next --resume."""
+    project = tmp_path / "project"
+    (project / "strix_runs" / "run1" / ".state").mkdir(parents=True)
+    mounts = build_bind_mounts(
+        [{"source_path": str(project), "workspace_subdir": "project", "protect_metadata": True}]
+    )
+
+    runs_mounts = [
+        m for m in mounts if m["target"] == "/workspace/project/strix_runs"
+    ]
+    assert runs_mounts == [
+        {
+            "source": str(project / "strix_runs"),
+            "target": "/workspace/project/strix_runs",
+            "read_only": True,
+        }
+    ]
+    # The project tree itself stays writable; only its run state is read-only.
+    assert mounts[0] == {
+        "source": str(project),
+        "target": "/workspace/project",
+        "read_only": False,
+    }
+
+
+def test_build_bind_mounts_without_strix_runs_adds_no_state_mount(tmp_path: Path) -> None:
+    """A project with no strix_runs/ directory gets no extra read-only mount."""
+    project = tmp_path / "plain"
+    project.mkdir()
+    mounts = build_bind_mounts(
+        [{"source_path": str(project), "workspace_subdir": "plain", "protect_metadata": True}]
+    )
+    assert all("strix_runs" not in m["target"] for m in mounts)
