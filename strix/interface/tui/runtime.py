@@ -467,6 +467,35 @@ class GoTuiRuntime:
         )
 
     @staticmethod
+    def harden_go_build(
+        command: list[str], env: dict[str, str], source_dir: Path
+    ) -> list[str]:
+        """Pin the Go build environment for the source-tree ``go run`` launch.
+
+        ``go run`` resolves modules from the working directory and the caller's
+        Go environment, so a ``go.work`` planted in the TUI source directory, or
+        an inherited GOFLAGS/GOENV/GOTOOLCHAIN/GOWORK, could redirect the build
+        and run attacker-chosen code as the operator on every interactive
+        launch of a source checkout. Refuse an unexpected ``go.work`` and reset
+        the build-control variables, and build read-only.
+        """
+        if (source_dir / "go.work").exists() or (source_dir / "go.work.sum").exists():
+            raise GoTuiPreActivationError(
+                "Refusing to build the TUI: unexpected go.work in the TUI source "
+                f"directory ({source_dir}). Remove it, or install Strix from an "
+                "official platform wheel."
+            )
+        env.update(
+            {
+                "GOFLAGS": "",
+                "GOWORK": "off",
+                "GOENV": "off",
+                "GOTOOLCHAIN": "local",
+            }
+        )
+        return [*command[:2], "-mod=readonly", *command[2:]]
+
+    @staticmethod
     async def _cancel_tasks(*tasks: asyncio.Task[None] | None) -> None:
         for task in tasks:
             if task is None:
@@ -497,6 +526,7 @@ class GoTuiRuntime:
             command = self.binary_command()
             cwd = str(tui_source_dir()) if command[:2] == ["go", "run"] else None
             if cwd is not None:
+                command = self.harden_go_build(command, env, tui_source_dir())
                 # go run compiles the sidecar when the build cache is cold, so
                 # tell the terminal why nothing is on screen yet.
                 print(
