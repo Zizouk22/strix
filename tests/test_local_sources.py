@@ -266,3 +266,12 @@ def test_dedupe_collapses_the_same_path() -> None:
     assert dedupe_local_targets([_local_target("/repo"), _local_target("/repo")]) == [
         _local_target("/repo")
     ]
+
+
+def test_build_bind_mounts_rejects_a_traversing_workspace_subdir() -> None:
+    """The container destination is /workspace/<workspace_subdir>; a ".." or a
+    separator would let Docker clean the path and mount the host directory
+    outside /workspace (for example over /etc), so it must be refused."""
+    for bad in ("..", "../../etc", "../x", "."):
+        with pytest.raises(ValueError, match="invalid workspace_subdir"):
+            build_bind_mounts([{"workspace_subdir": bad, "source_path": "/code"}])

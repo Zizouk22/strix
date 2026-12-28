@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 from typing import cast
@@ -11,7 +12,11 @@ from typing import cast
 from strix.config import apply_config_override
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
-from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
+from strix.interface.scan_setup import (
+    attach_workspace_mount,
+    build_targets_info,
+    revalidate_resumed_api_spec,
+)
 from strix.interface.update_check import self_update
 from strix.interface.utils import (
     check_mountable_dir,
@@ -523,6 +528,25 @@ def load_resume_state(args: argparse.Namespace) -> None:
         if not isinstance(target, dict):
             continue
         details = target.get("details") or {}
+        # run.json is writable from inside the sandbox when the run directory
+        # sits under a mounted tree. The container-side mount path must stay a
+        # single path component, so a "/" or ".." in workspace_subdir can never
+        # make Docker mount the host directory over /etc or a PATH directory.
+        subdir = details.get("workspace_subdir")
+        if subdir is not None and (
+            str(subdir) in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", str(subdir))
+        ):
+            raise ResumeError(
+                f"--resume {args.resume}: invalid workspace_subdir {subdir!r} in run.json"
+            )
+        if target.get("type") == "api_spec":
+            # The recorded base_urls become authorised in-scope hosts; re-derive
+            # them from the parsed spec rather than trusting the edited record.
+            try:
+                revalidate_resumed_api_spec(details)
+            except ValueError as exc:
+                raise ResumeError(f"--resume {args.resume}: {exc}") from exc
+            continue
         if target.get("type") == "local_code" and details.get("target_path"):
             try:
                 check_mountable_dir(Path(details["target_path"]).expanduser())

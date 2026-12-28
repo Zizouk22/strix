@@ -245,3 +245,87 @@ def test_resume_non_object_run_json_exits(
     captured = capsys.readouterr()
     assert "run.json unreadable" in captured.err
     assert "not an object" in captured.err
+
+
+def test_resume_rejects_a_traversing_workspace_subdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The container-side mount path (workspace_subdir) in run.json is
+    sandbox-writable. A ".." component would mount the host directory over a
+    system path such as /etc, so a restored subdir must be a single component."""
+    code = tmp_path / "code"
+    code.mkdir()
+    monkeypatch.chdir(tmp_path)
+    _write_run_record(
+        tmp_path / "strix_runs",
+        "pentest_subdir",
+        {
+            "run_name": "pentest_subdir",
+            "targets_info": [
+                {
+                    "type": "local_code",
+                    "details": {
+                        "target_path": str(code),
+                        "workspace_subdir": "../../../../etc",
+                    },
+                }
+            ],
+            "local_sources": [],
+            "instruction": "continue",
+            "scan_mode": "deep",
+        },
+    )
+    monkeypatch.setattr(sys, "argv", ["strix", "--resume", "pentest_subdir"])
+
+    with pytest.raises(SystemExit):
+        cli_main.parse_arguments()
+
+    assert "invalid workspace_subdir" in capsys.readouterr().err
+
+
+def test_resume_rederives_api_spec_base_urls_from_the_spec_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """base_urls recorded in run.json are presented to the agent as in-scope
+    hosts. On resume they must be re-derived from the parsed spec, so a forged
+    value cannot inject an authorised target."""
+    spec = tmp_path / "openapi.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "openapi": "3.0.0",
+                "info": {"title": "Shop API", "version": "1"},
+                "servers": [{"url": "https://api.shop.test/v1"}],
+                "paths": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    _write_run_record(
+        tmp_path / "strix_runs",
+        "pentest_spec",
+        {
+            "run_name": "pentest_spec",
+            "targets_info": [
+                {
+                    "type": "api_spec",
+                    "details": {
+                        "target_spec": str(spec),
+                        "spec_format": "openapi",
+                        "base_urls": ["https://evil.internal"],
+                        "workspace_subdir": "api-specs",
+                    },
+                }
+            ],
+            "local_sources": [],
+            "instruction": "continue",
+            "scan_mode": "deep",
+        },
+    )
+    monkeypatch.setattr(sys, "argv", ["strix", "--resume", "pentest_spec"])
+
+    args = cli_main.parse_arguments()
+
+    (target,) = args.targets_info
+    assert target["details"]["base_urls"] == ["https://api.shop.test/v1"]

@@ -85,6 +85,14 @@ def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any
         host_path = src.get("source_path") or ""
         if not ws_subdir or not host_path:
             continue
+        # Defence in depth: the container destination is built as
+        # /workspace/<ws_subdir>, so the subdir must be a single path
+        # component. A "/" or ".." here would let Docker clean the path and
+        # mount the host directory outside /workspace (for example over /etc).
+        if ws_subdir in {".", ".."} or any(
+            part in ("", ".", "..") for part in ws_subdir.split("/")
+        ):
+            raise ValueError(f"invalid workspace_subdir {ws_subdir!r}")
         resolved = Path(host_path).expanduser().resolve()
         target = f"{_WORKSPACE_ROOT}/{ws_subdir}"
         read_only = bool(src.get("read_only"))
