@@ -889,6 +889,7 @@ class ReportState:
                 tool_version=_strix_version(),
                 repository_context=self._sarif_repository_context(),
                 coverage=coverage,
+                workspace_root=self._sarif_workspace_root(),
             )
         except Exception:
             logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
@@ -896,6 +897,36 @@ class ReportState:
         write_run_record(run_dir, self.run_record)
 
         logger.info("Essential scan data saved to: %s", run_dir)
+
+    def _sarif_workspace_root(self) -> Path | None:
+        """The scanned source tree, used to verify SARIF fix suggestions.
+
+        A fix pair (fix_before/fix_after) is agent-written and a SARIF consumer
+        may apply it as a one-click edit, so the emitter only emits a fix when
+        it can read the named lines from this root and they match fix_before.
+        Returns the single scanned source directory when it is unambiguous, and
+        None otherwise (multiple sources, or URL/IP DAST targets with no tree),
+        which makes the emitter suppress all applyable fixes.
+        """
+        roots: set[Path] = set()
+        for target in self.run_record.get("targets_info") or []:
+            if not isinstance(target, dict):
+                continue
+            details = target.get("details") if isinstance(target.get("details"), dict) else {}
+            candidate = None
+            if target.get("type") == "local_code":
+                candidate = details.get("target_path")
+            elif target.get("type") == "repository":
+                candidate = details.get("cloned_repo_path")
+            if not candidate:
+                continue
+            try:
+                resolved = Path(str(candidate)).expanduser().resolve()
+            except OSError:
+                continue
+            if resolved.is_dir():
+                roots.add(resolved)
+        return next(iter(roots)) if len(roots) == 1 else None
 
     def _sarif_repository_context(self) -> dict[str, Any] | None:
         """Repo/commit/branch context for SARIF provenance (repo scans only).

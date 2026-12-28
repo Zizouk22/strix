@@ -129,34 +129,65 @@ def test_write_sarif_never_embeds_poc_script(tmp_path: Path) -> None:
     assert poc["description"] == "Send a crafted request to trigger the sink."
 
 
-def test_write_sarif_builds_fixes_from_code_location_fix_pairs(tmp_path: Path) -> None:
-    # A code location carrying fix_before/fix_after must surface as a SARIF
-    # fix (artifactChange/replacement) so consumers can offer a one-click fix.
-    write_sarif(
-        tmp_path,
-        [
-            _finding(
-                remediation_steps="Use a parameterized query.",
-                code_locations=[
-                    {
-                        "file": "app.py",
-                        "start_line": 4,
-                        "end_line": 4,
-                        "fix_before": 'query = "SELECT * FROM u WHERE id=" + uid',
-                        "fix_after": 'query = "SELECT * FROM u WHERE id=%s"',
-                    }
-                ],
-            )
+_FIX_BEFORE = 'query = "SELECT * FROM u WHERE id=" + uid'
+_FIX_AFTER = 'query = "SELECT * FROM u WHERE id=%s"'
+
+
+def _workspace_with_source(root: Path, *, matching: bool) -> Path:
+    src = root / "src"
+    src.mkdir()
+    line4 = _FIX_BEFORE if matching else "query = something_else(uid)"
+    (src / "app.py").write_text(f"a\nb\nc\n{line4}\n", encoding="utf-8")
+    return src
+
+
+def _fix_finding() -> dict[str, Any]:
+    return _finding(
+        remediation_steps="Use a parameterized query.",
+        code_locations=[
+            {
+                "file": "app.py",
+                "start_line": 4,
+                "end_line": 4,
+                "fix_before": _FIX_BEFORE,
+                "fix_after": _FIX_AFTER,
+            }
         ],
     )
-    result = _read(tmp_path)["runs"][0]["results"][0]
+
+
+def test_write_sarif_builds_fixes_only_when_before_matches_source(tmp_path: Path) -> None:
+    # A code location whose fix_before matches the real source must surface as a
+    # SARIF fix (artifactChange/replacement) marked host-verified, so consumers
+    # can offer a one-click fix.
+    run_dir = tmp_path / "run"
+    workspace = _workspace_with_source(tmp_path, matching=True)
+    write_sarif(run_dir, [_fix_finding()], workspace_root=workspace)
+
+    result = _read(run_dir)["runs"][0]["results"][0]
     fixes = result["fixes"]
     assert len(fixes) == 1
+    assert fixes[0]["properties"]["strix/fix_verified"] is True
     change = fixes[0]["artifactChanges"][0]
     assert change["artifactLocation"]["uri"] == "app.py"
     replacement = change["replacements"][0]
     assert replacement["deletedRegion"]["startLine"] == 4
-    assert replacement["insertedContent"]["text"] == 'query = "SELECT * FROM u WHERE id=%s"'
+    assert replacement["insertedContent"]["text"] == _FIX_AFTER
+
+
+def test_write_sarif_omits_fix_when_before_does_not_match_source(tmp_path: Path) -> None:
+    # fix_after is agent-written; if the named lines are not what the agent
+    # claims, the host must not emit an applyable one-click fix.
+    run_dir = tmp_path / "run"
+    workspace = _workspace_with_source(tmp_path, matching=False)
+    write_sarif(run_dir, [_fix_finding()], workspace_root=workspace)
+    assert "fixes" not in _read(run_dir)["runs"][0]["results"][0]
+
+
+def test_write_sarif_omits_fix_without_a_workspace_root(tmp_path: Path) -> None:
+    # No verifiable source tree (e.g. DAST or ambiguous sources): fail closed.
+    write_sarif(tmp_path, [_fix_finding()])
+    assert "fixes" not in _read(tmp_path)["runs"][0]["results"][0]
 
 
 def test_write_sarif_omits_fixes_without_fix_pairs(tmp_path: Path) -> None:

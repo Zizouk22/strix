@@ -204,6 +204,7 @@ def build_sarif_report(
     tool_version: str | None = None,
     repository_context: dict[str, Any] | None = None,
     coverage: dict[str, Any] | None = None,
+    workspace_root: Path | None = None,
 ) -> dict[str, Any]:
     """Return a SARIF 2.1.0 document for findings.
 
@@ -254,6 +255,7 @@ def build_sarif_report(
                 report,
                 locations,
                 is_synthetic=is_synthetic,
+                workspace_root=workspace_root,
             )
         )
 
@@ -309,6 +311,7 @@ def write_sarif_report(
     tool_version: str | None = None,
     repository_context: dict[str, Any] | None = None,
     coverage: dict[str, Any] | None = None,
+    workspace_root: Path | None = None,
 ) -> None:
     """Write a SARIF report to disk, creating parent directories first.
 
@@ -322,6 +325,7 @@ def write_sarif_report(
         tool_version=tool_version,
         repository_context=repository_context,
         coverage=coverage,
+        workspace_root=workspace_root,
     )
     tmp_path = output_path.with_name(f"{output_path.name}.{os.getpid()}.tmp")
     try:
@@ -340,6 +344,7 @@ def write_sarif(
     tool_version: str | None = None,
     repository_context: dict[str, Any] | None = None,
     coverage: dict[str, Any] | None = None,
+    workspace_root: Path | None = None,
     filename: str = "findings.sarif",
 ) -> Path:
     """Write ``findings.sarif`` alongside existing outputs in ``run_dir``.
@@ -355,6 +360,7 @@ def write_sarif(
         tool_version=tool_version,
         repository_context=repository_context,
         coverage=coverage,
+        workspace_root=workspace_root,
     )
     logger.info(
         "Wrote SARIF 2.1.0 report: %s (%d results)",
@@ -463,6 +469,7 @@ def _build_result(
     locations: list[dict[str, Any]],
     *,
     is_synthetic: bool = False,
+    workspace_root: Path | None = None,
 ) -> dict[str, Any]:
     """Build one SARIF result using validated locations.
 
@@ -485,7 +492,7 @@ def _build_result(
     if locations:
         result["locations"] = locations
 
-    fixes = _build_fixes(report)
+    fixes = _build_fixes(report, workspace_root)
     if fixes:
         result["fixes"] = fixes
 
@@ -582,7 +589,46 @@ def _result_properties(
     return properties
 
 
-def _build_fixes(report: dict[str, Any]) -> list[dict[str, Any]] | None:
+def _fix_before_matches_source(
+    workspace_root: Path | None,
+    uri: str,
+    fix_before: str,
+    start_line: int,
+    end_line: Any,
+) -> bool:
+    """Confirm ``fix_before`` is the real content of ``uri`` at the given lines.
+
+    ``fix_after`` and the target lines are written by the scanning agent, which
+    can be steered by hostile content in the scanned project. A SARIF consumer
+    may apply the replacement as a one-click fix, so the host must not emit an
+    applyable fix it has not checked. The fix is emitted only when the file can
+    be read under the scanned workspace root and the named region equals
+    ``fix_before`` exactly; any mismatch, unreadable file, path escaping the
+    root, or absent root (no verifiable source) suppresses the fix.
+    """
+    if workspace_root is None:
+        return False
+    try:
+        root = workspace_root.resolve()
+        target = (root / uri).resolve()
+    except OSError:
+        return False
+    if target != root and root not in target.parents:
+        return False
+    try:
+        source_lines = target.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    last_line = end_line if (type(end_line) is int and end_line >= start_line) else start_line
+    if start_line < 1 or last_line > len(source_lines):
+        return False
+    region = "\n".join(source_lines[start_line - 1 : last_line])
+    return region.strip("\n") == fix_before.strip("\n")
+
+
+def _build_fixes(
+    report: dict[str, Any], workspace_root: Path | None = None
+) -> list[dict[str, Any]] | None:
     """Build SARIF ``fixes`` from a finding's code-location fix pairs.
 
     Strix findings carry the suggested change inline on each code
@@ -611,8 +657,16 @@ def _build_fixes(report: dict[str, Any]) -> list[dict[str, Any]] | None:
         if uri is None:
             continue
 
-        deleted_region: dict[str, Any] = {"startLine": start_line}
         end_line = location.get("end_line")
+        # Only emit an applyable fix the host has verified against the real
+        # source: fix_after is agent-written and a SARIF consumer may apply it
+        # as a one-click edit.
+        if not _fix_before_matches_source(
+            workspace_root, uri, fix_before, start_line, end_line
+        ):
+            continue
+
+        deleted_region: dict[str, Any] = {"startLine": start_line}
         if type(end_line) is int and end_line >= start_line:
             deleted_region["endLine"] = end_line
 
@@ -631,7 +685,10 @@ def _build_fixes(report: dict[str, Any]) -> list[dict[str, Any]] | None:
     if not artifact_changes:
         return None
 
-    fix: dict[str, Any] = {"artifactChanges": artifact_changes}
+    fix: dict[str, Any] = {
+        "artifactChanges": artifact_changes,
+        "properties": {"strix/fix_verified": True},
+    }
     remediation = _string_value(report.get("remediation_steps"))
     if remediation:
         fix["description"] = {"text": remediation, "markdown": remediation}
