@@ -696,3 +696,28 @@ def test_oversize_archive_names_largest_files_and_exclude_guidance(
     assert "--exclude" in raised.value.next_step
     assert "--dry-run --show-files" in raised.value.next_step
     assert not list(tmp_path.glob("strix-source-*.zip"))
+
+
+def test_source_enumeration_ignores_repo_supplied_fsmonitor_command(tmp_path: Path) -> None:
+    """A repository-supplied core.fsmonitor command must not run on the host.
+
+    ``git ls-files --others`` refreshes the index and would invoke the
+    fsmonitor hook, so a --source directory carrying a crafted .git/config
+    could execute code on the host just by being enumerated. The hardened git
+    environment pins core.fsmonitor empty, so the command never runs while the
+    file list is still produced.
+    """
+    source = _git_source(tmp_path)
+    git = shutil.which("git")
+    assert git is not None
+    marker = tmp_path / "PWNED"
+    subprocess.run(  # noqa: S603
+        [git, "-C", str(source), "config", "core.fsmonitor", f"touch {marker}"],
+        check=True,
+    )
+
+    selection = source_upload.select_source(source, include_hidden=False)
+
+    names = {item.archive_name for item in selection.files}
+    assert names == {"README.md", "app.py"}
+    assert not marker.exists()

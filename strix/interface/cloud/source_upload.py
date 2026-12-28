@@ -345,6 +345,41 @@ def remove_bundle(bundle: SourceBundle) -> None:
     bundle.archive_path.unlink(missing_ok=True)
 
 
+# Several git configuration settings hold values that git executes as shell
+# commands (core.fsmonitor runs while ``ls-files --others`` refreshes the index,
+# and core.sshCommand / core.pager / diff.external / core.hooksPath can run on
+# other paths). A --source directory the operator did not create (a source
+# archive shipped with its own .git directory, a shared or attacker-controlled
+# directory) must not be able to run code on the host merely by being
+# enumerated, so these settings are forced empty for every host-side git call.
+_NEUTRALISED_GIT_CONFIG_KEYS = (
+    "core.fsmonitor",
+    "core.hooksPath",
+    "core.sshCommand",
+    "core.pager",
+    "diff.external",
+)
+
+
+def _hardened_git_env() -> dict[str, str]:
+    """Environment that stops host-side git from running repository-supplied commands.
+
+    System and global config are discarded, and the command-executing settings
+    are pinned to empty values through the ``GIT_CONFIG_COUNT`` form. That form is
+    required: a repository-local value overrides a command-line ``-c``, but it
+    cannot override ``GIT_CONFIG_*`` entries. ``ls-files`` still honours
+    ``.gitignore`` under this environment.
+    """
+    env = dict(os.environ)
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_COUNT"] = str(len(_NEUTRALISED_GIT_CONFIG_KEYS))
+    for index, key in enumerate(_NEUTRALISED_GIT_CONFIG_KEYS):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = ""
+    return env
+
+
 def _candidate_paths(
     source: Path,
     *,
@@ -387,6 +422,7 @@ def _git_candidate_paths(git: str, git_root: Path, source: Path) -> Iterator[Pat
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            env=_hardened_git_env(),
         )
     except OSError as exc:
         raise http.CloudError(f"could not enumerate Git source files: {exc}") from exc
@@ -521,6 +557,7 @@ def _git_root(source: Path) -> Path | None:
         check=False,
         capture_output=True,
         text=True,
+        env=_hardened_git_env(),
     )
     if result.returncode != 0:
         return None
