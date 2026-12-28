@@ -13,6 +13,7 @@ import asyncio
 import logging
 import unicodedata
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from strix.config import Settings, codex, load_settings
@@ -253,6 +254,26 @@ def _resolve_api_spec(target: str, details: dict[str, Any]) -> None:
 
     details["spec_title"] = spec_title(raw)
     details["base_urls"] = base_urls
+
+
+def revalidate_resumed_api_spec(details: dict[str, Any]) -> None:
+    """Re-derive an ``api_spec`` target's base URLs from its recorded spec file.
+
+    ``run.json`` is writable from inside the sandbox when the run directory sits
+    under a mounted tree, so the ``base_urls`` stored there cannot be trusted as
+    in-scope hosts on resume. Parse the already-local spec file again (no network
+    re-fetch) and replace ``base_urls`` with the result; drop them when no spec
+    file is available, so an edited record can never widen the resumed scope.
+    """
+    spec_path = str(details.get("target_spec") or "")
+    if not spec_path or not Path(spec_path).is_file():
+        details["base_urls"] = []
+        return
+    try:
+        raw = load_spec(spec_path)
+        details["base_urls"] = spec_base_urls(raw)
+    except SpecParseError as exc:
+        raise ValueError(f"recorded API spec '{spec_path}' no longer parses: {exc}") from None
 
 
 def prepare_run(args: argparse.Namespace) -> None:
